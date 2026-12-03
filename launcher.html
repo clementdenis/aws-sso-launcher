@@ -33,7 +33,7 @@
   /* Two columns that scroll on their own: accounts, then This page / Active sessions / Pinned. */
   body > main { flex: 0 1 auto; min-height: 0; display: flex; }
   body > main > * { flex: 1; min-width: 0; overflow-y: auto; padding-bottom: 6px; }
-  body > main > aside { flex: 0 0 400px; background: #fafafa; border-left: 1px solid var(--line); }
+  body > main > aside { flex: 0 0 430px; background: #fafafa; border-left: 1px solid var(--line); }
   body > main > aside:only-child { flex: 1; background: none; border: 0; }
   aside .row { gap: 6px; }
   aside .row .btn { padding: 2px 10px; font-size: 12px; }
@@ -57,6 +57,10 @@
   .pin { flex: none; border: 0; background: none; padding: 0 2px; font-size: 18px; line-height: 1; color: var(--muted); cursor: pointer; visibility: hidden; }
   .row:hover .pin, .row.sel .pin, .pin.on { visibility: visible; }
   .pin.on { color: var(--orange); }
+  .tabs-chip { flex: none; font: inherit; font-size: 12px; padding: 1px 8px; border: 1px solid var(--line); border-radius: 12px;
+               background: #fff; color: var(--muted); cursor: pointer; white-space: nowrap; }
+  .tabs-chip:hover, .tabs-chip[aria-expanded="true"] { color: var(--blue); border-color: var(--blue); }
+  .row .here { flex: none; color: var(--muted); font-size: 12px; }
   .rename-btn { flex: none; border: 0; background: none; padding: 0 2px; font-size: 16px; line-height: 1; color: var(--muted); cursor: pointer; visibility: hidden; }
   .row:hover .rename-btn, .row.sel .rename-btn { visibility: visible; }
   .rename-btn:hover { color: var(--blue); }

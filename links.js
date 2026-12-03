@@ -54,3 +54,13 @@ export function sessionTabCounts(urls) {
   }
   return counts;
 }
+
+// Console tabs -> Map(differentiator -> that session's tabs, last used first).
+export function tabsBySession(tabs) {
+  const bySession = new Map();
+  for (const t of [...tabs].sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0))) {
+    const d = parseConsoleUrl(t.url)?.differentiator;
+    if (d) bySession.set(d, [...(bySession.get(d) ?? []), t]);
+  }
+  return bySession;
+}

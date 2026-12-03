@@ -1,6 +1,6 @@
 // Run: node links.test.mjs
 import assert from "node:assert/strict";
-import { parseConsoleUrl, parseStableUrl, sessionTabCounts, sessionUrl, stableUrl } from "./links.js";
+import { parseConsoleUrl, parseStableUrl, sessionTabCounts, sessionUrl, stableUrl, tabsBySession } from "./links.js";
 
 const page = "https://111122223333-u5b3rpfo.eu-west-3.console.aws.amazon.com/s3/buckets/my-bucket?region=eu-west-3&tab=objects#x";
 assert.deepEqual(parseConsoleUrl(page), {
@@ -31,4 +31,7 @@ assert.equal(sessionUrl(s, "", "eu-west-3"), "https://111122223333-u5b3rpfo.eu-w
 assert.equal(sessionUrl(s, "https://evil.com/x", "eu-west-3"), "https://111122223333-u5b3rpfo.eu-west-3.console.aws.amazon.com/console/home?region=eu-west-3", "never leaves the console");
 assert.deepEqual([...sessionTabCounts([page, page, "https://222222222222-x1.console.aws.amazon.com/iam/home", "https://example.com/", "about:blank"])],
   [["111122223333-u5b3rpfo", 2], ["222222222222-x1", 1]], "tabs per session; other tabs ignored");
+const iam = "https://111122223333-u5b3rpfo.us-east-1.console.aws.amazon.com/iam/home";
+assert.deepEqual([...tabsBySession([{ id: 1, url: page, lastAccessed: 5 }, { id: 2, url: "https://example.com/" }, { id: 3, url: iam, lastAccessed: 9 }])]
+  .map(([d, ts]) => [d, ts.map(t => t.id)]), [["111122223333-u5b3rpfo", [3, 1]]], "grouped by session, last used first");
 console.log("ok");

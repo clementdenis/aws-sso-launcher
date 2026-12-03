@@ -1,6 +1,6 @@
 import { DEFAULTS, MAX_SESSIONS, accountName, limitPageUrl, logoutUrl, refreshBadge, roleName, signOutOrder } from "./sessions.js";
 import { SignInError, connect, detectFromHistory, hasSession, matchesSession, portalStartUrl, search, sessionFor } from "./portal.js";
-import { parseConsoleUrl, sessionTabCounts, sessionUrl, stableUrl } from "./links.js";
+import { parseConsoleUrl, sessionTabCounts, sessionUrl, stableUrl, tabsBySession } from "./links.js";
 
 // Commercial AWS regions, for the region field's suggestions (any valid region code is still accepted).
 const REGIONS = {
@@ -33,6 +33,9 @@ let selected = 0;
 const collapsed = new Set(); // section keys folded by the user (remembered in storage.local)
 let renaming = null;      // the pin being renamed inline
 let limit = null;         // at 5/5: { row, order, tabs, choice, busy } while the user picks a session to sign out of
+let tabs = new Map();     // differentiator -> that session's console tabs, last used first
+const tabsOpen = new Set(); // differentiators of sessions showing their tabs
+let currentTab = null;    // the tab the popup was opened over
 
 const time = sec => new Date(sec * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
@@ -46,27 +49,38 @@ async function openTab(url) {
   window.close();
 }
 
-async function openOrFocus(url, match) {
-  const [tab] = await chrome.tabs.query({ url: match });
-  if (!tab) return openTab(url);
+async function focusTab(tab) {
   await chrome.tabs.update(tab.id, { active: true });
   await chrome.windows.update(tab.windowId, { focused: true });
   window.close();
 }
 
-// Account rows open their permission sets; the others open the console (at the pinned page, if any).
-function activate(row) {
+async function openOrFocus(url, match) {
+  const [tab] = await chrome.tabs.query({ url: match });
+  tab ? focusTab(tab) : openTab(url);
+}
+
+const consoleTabs = async () => tabsBySession(await chrome.tabs.query({ url: "https://*.console.aws.amazon.com/*" }));
+const loadTabs = () => consoleTabs().then(t => { tabs = t; render(); });
+
+// Account rows open their permission sets, tab rows switch to their tab; the others open the console
+// (at the pinned page, if any). newTab (⌘/Ctrl): a new tab even when the session already has one.
+function activate(row, newTab = false) {
   if (row.account) return toggle(row.account);
-  openConsole(row);
+  if (row.tab) return focusTab(row.tab);
+  openConsole(row, newTab);
 }
 
 // Decided on a fresh session list (one may have started since the popup opened): reuse the session for
-// this account + permission set if there is one; otherwise, at 5/5, ask which session to sign out first.
-async function openConsole(row) {
+// this account + permission set if there is one (switching to its last-used tab, unless a page or a new tab
+// is asked for); otherwise, at 5/5, ask which session to sign out first.
+async function openConsole(row, newTab = false) {
   const accountId = rowAccountId(row);
   const role = row.role ?? (row.session ? roleName(row.session.principal_arn) : "");
   sessions = await refreshBadge();
   const s = sessions.live.find(x => x.differentiator === row.session?.differentiator) ?? (role && sessionFor(accountId, role, sessions.live));
+  const [last] = s && !row.url && !newTab ? (await consoleTabs()).get(s.differentiator) ?? [] : [];
+  if (last) return focusTab(last);
   if (s) return openTab(sessionUrl(s, row.url, settings.region));
   if (sessions.live.length >= MAX_SESSIONS) return showLimit({ ...row, accountId, role });
   openTab(stableUrl(settings.prefix, accountId, role, row.url));
@@ -129,7 +143,7 @@ const errorNote = (e, what) => e instanceof SignInError
 
 function addRow(row, className, ...children) {
   const i = rows.push(row) - 1;
-  const div = el("div", { className: `row ${className}`, onclick: () => activate(row), onmousemove: () => selected !== i && select(i, false) }, ...children);
+  const div = el("div", { className: `row ${className}`, onclick: ev => activate(row, ev.metaKey || ev.ctrlKey), onmousemove: () => selected !== i && select(i, false) }, ...children);
   div.dataset.i = i;
   return div;
 }
@@ -209,11 +223,35 @@ function sessionRow(s) {
   return addRow({ session: s, pin }, "",
     pin && renaming && samePin(renaming, pin) ? renameField(pin)
       : info(sessionLabel(s), role, [...accountIdWithCopy(accountId), ` · expires ${time(s.expiry)}`], s.principal_arn),
+    tabsChip(s),
     Object.assign(button("Sign out", "", ev => { ev.stopPropagation(); signOut(s); }), { title: "Sign out of this session (Delete)" }),
     // Unpinned: an invisible ✎ keeps the Sign out buttons aligned.
     pin ? renameButton(pin) : el("button", { className: "rename-btn", textContent: "✎", disabled: true, ariaHidden: "true", style: "visibility: hidden" }),
     pinButton({ accountId, role }, `${sessionName(s)} ${role}`));
 }
+
+// "2 tabs ▸": shows the session's console tabs under it (→ / ←).
+function tabsChip(s) {
+  const n = tabs.get(s.differentiator)?.length;
+  if (!n) return "";
+  const open = tabsOpen.has(s.differentiator);
+  return el("button", {
+    className: "tabs-chip", textContent: `${n} tab${n > 1 ? "s" : ""} ${open ? "▾" : "▸"}`, ariaExpanded: open,
+    title: `${open ? "Hide" : "Show"} its tabs (${open ? "←" : "→"}). Enter switches to the last used one; ⌘/Ctrl+Enter opens a new tab.`,
+    onclick: ev => { ev.stopPropagation(); toggleTabs(s); }
+  });
+}
+
+function toggleTabs(s, open = !tabsOpen.has(s.differentiator)) {
+  if (open) tabsOpen.add(s.differentiator); else tabsOpen.delete(s.differentiator);
+  render();
+  select(rows.findIndex(r => r.session === s && !r.role && !r.url) + (open ? 1 : 0));
+}
+
+// A console tab of an active session, listed under it. ("of", not "session": Delete must not sign out from here.)
+const tabRow = (t, s) => addRow({ tab: t, of: s }, "sub",
+  info(t.title || new URL(t.url).pathname, null, [], t.url),
+  t.id === currentTab?.id ? el("small", { className: "here", textContent: "Current tab" }) : "");
 
 const renameButton = p => el("button", { className: "rename-btn", textContent: "✎", title: "Rename (F2)", ariaLabel: `Rename ${p.label || p.accountName}`,
   onclick: ev => { ev.stopPropagation(); startRename(p); } });
@@ -372,7 +410,9 @@ function render() {
     section(side, "sessions", "Active sessions", "", () => [note({ text: "Can't read your console sessions. Are you signed in to the AWS console?", error: true })]);
   } else if (!q || liveMatches.length) {
     section(side, "sessions", "Active sessions", `(${n}/${MAX_SESSIONS})`, () => [...(n ? [] : [note({ text: "No active console session." })]),
-      ...liveMatches.flatMap(([s, pages]) => [sessionRow(s), ...pages.map(p => pageRow(p, s))])]);
+      ...liveMatches.flatMap(([s, pages]) => [sessionRow(s),
+        ...(tabsOpen.has(s.differentiator) ? (tabs.get(s.differentiator) ?? []).map(t => tabRow(t, s)) : []),
+        ...pages.map(p => pageRow(p, s))])]);
   }
 
   const shownPins = search(named.filter(p => !sessionFor(p.accountId, p.role, sessions.live)), q);
@@ -531,7 +571,7 @@ document.addEventListener("keydown", ev => {
     select((selected + (ev.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length);
   } else if (ev.key === "Enter") {
     ev.preventDefault();
-    activate(row);
+    activate(row, ev.metaKey || ev.ctrlKey);
   } else if (ev.key.toLowerCase() === "c" && (ev.metaKey || ev.ctrlKey) && q.selectionStart === q.selectionEnd && rowAccountId(row)) {
     // ⌘C / Ctrl+C with no text selected in the search box: copy the selected row's account ID.
     ev.preventDefault();
@@ -543,6 +583,10 @@ document.addEventListener("keydown", ev => {
     // Delete (fn+delete on a Mac), or Backspace with an empty search box: sign out of the selected session.
     ev.preventDefault();
     signOut(row.session);
+  } else if ((ev.key === "ArrowRight" || ev.key === "ArrowLeft") && caretAtEnd && (row.of || (row.session && !row.role && !row.url && tabs.has(row.session.differentiator)))) {
+    // A session's tabs: → shows them, ← hides them (from the session or one of its tabs).
+    ev.preventDefault();
+    toggleTabs(row.of ?? row.session, ev.key === "ArrowRight");
   } else if (ev.key === "ArrowRight" && caretAtEnd && row.account && !expanded.has(row.account.accountId)) {
     ev.preventDefault();
     toggle(row.account, true);
@@ -557,7 +601,7 @@ $("history-btn").onclick = () => chrome.permissions.request({ permissions: ["his
 combobox(form.prefix, () => historyPrefixes.map(value => ({ value })));
 combobox(form.region, () => Object.entries(REGIONS).map(([value, label]) => ({ value, label })));
 $("toggle-settings").onclick = () => showSettings(form.hidden);
-$("refresh").onclick = () => { refreshBadge().then(s => { sessions = s; render(); }); resetPortal(); loadAccounts(); };
+$("refresh").onclick = () => { refreshBadge().then(s => { sessions = s; render(); }); loadTabs(); resetPortal(); loadAccounts(); };
 $("portal").onclick = () => settings.prefix ? openTab(portalStartUrl(settings.prefix)) : showSettings(true);
 $("limit").onclick = () => openOrFocus(limitPageUrl(settings.region), "https://*.signin.aws.amazon.com/sessions/limit*");
 
@@ -577,9 +621,9 @@ const stored = await chrome.storage.sync.get({ ...DEFAULTS, pins: [] });
 for (const key of (await chrome.storage.local.get({ collapsed: [] })).collapsed) collapsed.add(key);
 settings = { prefix: stored.prefix, region: stored.region };
 pins = stored.pins.map(p => typeof p === "string" ? { accountId: p.split("/")[0], role: p.split("/")[1] } : p); // "id/role" in an earlier version
-const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-const consolePage = tab?.url && parseConsoleUrl(tab.url);
-if (consolePage) page = { ...consolePage, title: tab.title || "AWS console" };
+[currentTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+const consolePage = currentTab?.url && parseConsoleUrl(currentTab.url);
+if (consolePage) page = { ...consolePage, title: currentTab.title || "AWS console" };
 chrome.storage.sync.remove("pinned"); // whole-account pins from an earlier version
 form.prefix.value = settings.prefix;
 form.region.value = settings.region;
@@ -587,4 +631,5 @@ $("welcome").hidden = !!settings.prefix;
 if (!settings.prefix) showSettings(true);
 render();
 refreshBadge().then(s => { sessions = s; render(); });
+loadTabs();
 loadAccounts();
